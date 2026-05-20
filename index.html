@@ -1,0 +1,362 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>The Lost Child - Horror Game</title>
+    <style>
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+        }
+        body {
+            background-color: #050505;
+            color: #fff;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            min-height: 100vh;
+            overflow: hidden;
+        }
+        h1 {
+            font-size: 24px;
+            margin-bottom: 10px;
+            letter-spacing: 2px;
+            text-transform: uppercase;
+            color: #8b0000;
+            text-shadow: 0 0 10px rgba(139, 0, 0, 0.7);
+        }
+        #gameContainer {
+            position: relative;
+            box-shadow: 0 0 30px rgba(0, 0, 0, 0.8), 0 0 15px rgba(139, 0, 0, 0.3);
+            border: 4px solid #1a1a1a;
+            border-radius: 4px;
+        }
+        canvas {
+            display: block;
+            background-color: #111;
+        }
+        #ui-overlay {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            pointer-events: none;
+            font-size: 16px;
+            text-shadow: 2px 2px 4px #000;
+        }
+        #instruction {
+            position: absolute;
+            bottom: 20px;
+            width: 100%;
+            text-align: center;
+            pointer-events: none;
+            font-size: 14px;
+            color: #aaa;
+            text-shadow: 1px 1px 2px #000;
+            animation: pulse 2s infinite;
+        }
+        @keyframes pulse {
+            0% { opacity: 0.6; }
+            50% { opacity: 1; }
+            100% { opacity: 0.6; }
+        }
+    </style>
+</head>
+<body>
+
+    <h1>The Lost Child</h1>
+    <div id="gameContainer">
+        <div id="ui-overlay">
+            <div id="objective">Misi: Cari anakmu yang hilang di dalam rumah.</div>
+            <div id="inventory" style="margin-top: 5px; color: #ffcc00;">Kantong: Kosong</div>
+        </div>
+        <div id="instruction">Gunakan Tombol Arah (Panah) untuk Bergerak | Tekan [SPACE] untuk Ambil Barang</div>
+        <canvas id="gameCanvas" width="960" height="540"></canvas>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const inventoryText = document.getElementById('inventory');
+        const objectiveText = document.getElementById('objective');
+
+        // --- GAME CONFIG & STATE ---
+        const keys = {};
+        let gameState = "PLAYING"; // PLAYING, WIN
+        let messageLog = "";
+        let messageTimer = 0;
+
+        // --- PLAYER CONFIG ---
+        const player = {
+            x: 100,
+            y: 270,
+            radius: 15,
+            speed: 3,
+            angle: 0,
+            hasKey: false,
+            hasFlashlight: true
+        };
+
+        // --- MAP & WALLS (Rumah Besar) ---
+        // Format: {x, y, width, height}
+        const walls = [
+            // Batas Luar Rumah
+            {x: 0, y: 0, w: 960, h: 20},
+            {x: 0, y: 520, w: 960, h: 20},
+            {x: 0, y: 0, w: 20, h: 540},
+            {x: 940, y: 0, w: 20, h: 540},
+            
+            // Sekat Ruangan Dalam Rumah
+            {x: 250, y: 20, w: 20, h: 180},  // Kamar Kiri Atas
+            {x: 250, y: 340, w: 20, h: 180}, // Kamar Kiri Bawah
+            {x: 20, y: 260, w: 150, h: 20},  // Sekat lorong tengah kiri
+            
+            {x: 500, y: 20, w: 20, h: 220},  // Ruang Tengah Atas
+            {x: 500, y: 300, w: 20, h: 220}, // Ruang Tengah Bawah
+            
+            {x: 750, y: 150, w: 20, h: 240}, // Kamar Rahasia (Tempat Anak)
+            {x: 750, y: 150, w: 190, h: 20},
+            {x: 750, y: 370, w: 190, h: 20}
+        ];
+
+        // --- ITEMS & OBJECTIVES ---
+        const items = [
+            { id: 'key', name: 'Kunci Ruang Rahasia', x: 120, y: 80, radius: 10, color: '#ffcc00', pickedUp: false },
+            { id: 'child', name: 'Anak yang Hilang', x: 860, y: 270, radius: 12, color: '#00eeff', pickedUp: false }
+        ];
+
+        // --- INPUT HANDLERS ---
+        window.addEventListener('keydown', (e) => {
+            keys[e.code] = true;
+            if (e.code === 'Space') {
+                checkInteraction();
+            }
+        });
+        window.addEventListener('keyup', (e) => {
+            keys[e.code] = false;
+        });
+
+        // --- COLLISION DETECTION ---
+        function checkWallCollision(newX, newY) {
+            for (let wall of walls) {
+                if (newX + player.radius > wall.x && 
+                    newX - player.radius < wall.x + wall.w &&
+                    newY + player.radius > wall.y && 
+                    newY - player.radius < wall.y + wall.h) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        // --- INTERACTION (SPACE BAR) ---
+        function checkInteraction() {
+            if (gameState !== "PLAYING") return;
+
+            items.forEach(item => {
+                if (!item.pickedUp) {
+                    // Hitung jarak pemain ke barang
+                    let dist = Math.hypot(player.x - item.x, player.y - item.y);
+                    if (dist < player.radius + item.radius + 30) { // Jarak interaksi 30px
+                        if (item.id === 'key') {
+                            item.pickedUp = true;
+                            player.hasKey = true;
+                            inventoryText.innerHTML = `Kantong: 🔑 ${item.name}`;
+                            showMessage("Kamu menemukan Kunci Tua!");
+                            objectiveText.innerHTML = "Misi: Cari anakmu di Ruang Rahasia (Kanan Map).";
+                        } 
+                        else if (item.id === 'child') {
+                            if (player.hasKey) {
+                                item.pickedUp = true;
+                                gameState = "WIN";
+                                objectiveText.innerHTML = "Misi: Selesai!";
+                            } else {
+                                showMessage("Pintu terkunci! Kamu butuh kunci.");
+                            }
+                        }
+                    }
+                }
+            });
+        }
+
+        function showMessage(text) {
+            messageLog = text;
+            messageTimer = 120; // Tampil selama sekitar 2 detik
+        }
+
+        // --- GAME LOOP UPDATE ---
+        function update() {
+            if (gameState !== "PLAYING") return;
+
+            let nextX = player.x;
+            let nextY = player.y;
+            let moved = false;
+
+            // Pergerakan tombol arah & penentuan sudut senter
+            if (keys['ArrowUp']) { 
+                nextY -= player.speed; 
+                player.angle = Math.PI * 1.5; 
+                moved = true; 
+            }
+            if (keys['ArrowDown']) { 
+                nextY += player.speed; 
+                player.angle = Math.PI * 0.5; 
+                moved = true; 
+            }
+            if (keys['ArrowLeft']) { 
+                nextX -= player.speed; 
+                player.angle = Math.PI; 
+                moved = true; 
+            }
+            if (keys['ArrowRight']) { 
+                nextX += player.speed; 
+                player.angle = 0; 
+                moved = true; 
+            }
+
+            // Diagonal angle adjustment
+            if (keys['ArrowUp'] && keys['ArrowRight']) player.angle = Math.PI * 1.75;
+            if (keys['ArrowUp'] && keys['ArrowLeft']) player.angle = Math.PI * 1.25;
+            if (keys['ArrowDown'] && keys['ArrowRight']) player.angle = Math.PI * 0.25;
+            if (keys['ArrowDown'] && keys['ArrowLeft']) player.angle = Math.PI * 0.75;
+
+            // Cek tabrakan sumbu X
+            if (!checkWallCollision(nextX, player.y)) {
+                player.x = nextX;
+            }
+            // Cek tabrakan sumbu Y
+            if (!checkWallCollision(player.x, nextY)) {
+                player.y = nextY;
+            }
+
+            if (messageTimer > 0) messageTimer--;
+        }
+
+        // --- DRAW/RENDER GRAPHICS ---
+        function draw() {
+            // Clear canvas dengan background gelap lantai rumah
+            ctx.fillStyle = '#181818';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            // Gunting lantai bertekstur kayu sederhana (HD vibe)
+            ctx.strokeStyle = '#222';
+            ctx.lineWidth = 2;
+            for(let i=0; i<canvas.width; i+=40){
+                ctx.beginPath(); ctx.moveTo(i, 0); ctx.lineTo(i, canvas.height); ctx.stroke();
+            }
+
+            // 1. Gambar Dinding Rumah
+            ctx.fillStyle = '#3a3a3a'; // Warna dinding atas
+            walls.forEach(wall => {
+                ctx.fillRect(wall.x, wall.y, wall.w, wall.h);
+                // Efek shadow dinding
+                ctx.fillStyle = 'rgba(0,0,0,0.4)';
+                ctx.fillRect(wall.x, wall.y + wall.h - 5, wall.w, 5);
+                ctx.fillStyle = '#3a3a3a';
+            });
+
+            // 2. Gambar Items (Hanya terlihat samar sebelum disorot, tapi kita gambar dulu)
+            items.forEach(item => {
+                if (!item.pickedUp) {
+                    ctx.beginPath();
+                    ctx.arc(item.x, item.y, item.radius, 0, Math.PI * 2);
+                    ctx.fillStyle = item.color;
+                    ctx.shadowBlur = 10;
+                    ctx.shadowColor = item.color;
+                    ctx.fill();
+                    ctx.shadowBlur = 0; // reset
+                }
+            });
+
+            // 3. Gambar Pemain
+            ctx.beginPath();
+            ctx.arc(player.x, player.y, player.radius, 0, Math.PI * 2);
+            ctx.fillStyle = '#dddddd';
+            ctx.fill();
+            // Arah pandang karakter (senter)
+            ctx.beginPath();
+            ctx.moveTo(player.x, player.y);
+            ctx.lineTo(player.x + Math.cos(player.angle)*12, player.y + Math.sin(player.angle)*12);
+            ctx.strokeStyle = '#fff';
+            ctx.lineWidth = 3;
+            ctx.stroke();
+
+            // 4. EFEK ATMOSFER HD: Sistem Pencahayaan Senter (Flashlight Raycasting)
+            // Membuat efek gelap gulita di seluruh rumah kecuali area senter pemain
+            ctx.save();
+            ctx.globalCompositeOperation = 'multiply';
+            
+            // Buat canvas hitam pekat terlebih dahulu
+            let lightOverlay = ctx.createRadialGradient(player.x, player.y, 20, player.x, player.y, 220);
+            
+            // Bikin efek kerucut cahaya senter
+            ctx.fillStyle = 'rgba(10, 10, 15, 0.98)'; // Kegelapan rumah
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            
+            ctx.globalCompositeOperation = 'destination-out';
+            
+            // Membuat sorotan lampu senter berbentuk kerucut (Cone Light)
+            ctx.beginPath();
+            ctx.moveTo(player.x, player.y);
+            ctx.arc(player.x, player.y, 240, player.angle - 0.4, player.angle + 0.4);
+            ctx.closePath();
+            
+            let coneGradient = ctx.createRadialGradient(player.x, player.y, 10, player.x, player.y, 240);
+            coneGradient.addColorStop(0, 'rgba(0,0,0,1)');
+            coneGradient.addColorStop(0.7, 'rgba(0,0,0,0.5)');
+            coneGradient.addColorStop(1, 'rgba(0,0,0,0)');
+            ctx.fillStyle = coneGradient;
+            ctx.fill();
+
+            // Cahaya kecil di sekitar tubuh pemain (Ambient light tipis)
+            ctx.beginPath();
+            ctx.arc(player.x, player.y, 45, 0, Math.PI*2);
+            let ambientGrad = ctx.createRadialGradient(player.x, player.y, 5, player.x, player.y, 45);
+            ambientGrad.addColorStop(0, 'rgba(0,0,0,1)');
+            ambientGrad.addColorStop(1, 'rgba(0,0,0,0)');
+            ctx.fillStyle = ambientGrad;
+            ctx.fill();
+
+            ctx.restore();
+
+            // 5. Render Log Pesan Tekstual di Layar
+            if (messageTimer > 0) {
+                ctx.fillStyle = 'rgba(0, 0, 0, 0.7)';
+                ctx.fillRect(canvas.width/2 - 200, 40, 400, 35);
+                ctx.font = "16px 'Segoe UI'";
+                ctx.fillStyle = "#fff";
+                ctx.textAlign = "center";
+                ctx.fillText(messageLog, canvas.width/2, 62);
+            }
+
+            // 6. LAYAR MENANG (WIN STATE)
+            if (gameState === "WIN") {
+                ctx.fillStyle = 'rgba(0, 0, 0, 0.85)';
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+                
+                ctx.font = "bold 40px 'Segoe UI'";
+                ctx.fillStyle = "#00eeff";
+                ctx.textAlign = "center";
+                ctx.fillText("KAMU BERHASIL!", canvas.width / 2, canvas.height / 2 - 20);
+                
+                ctx.font = "20px 'Segoe UI'";
+                ctx.fillStyle = "#fff";
+                ctx.fillText("Kamu menemukan anakmu dalam keadaan selamat.", canvas.width / 2, canvas.height / 2 + 20);
+            }
+        }
+
+        // --- MAIN LOOP ---
+        function loop() {
+            update();
+            draw();
+            requestAnimationFrame(loop);
+        }
+
+        // Jalankan Game
+        loop();
+    </script>
+</body>
+</html>
